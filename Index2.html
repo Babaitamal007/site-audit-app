@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Site Audit App — Final</title>
+
+<!-- ExcelJS (for embedding images into xlsx) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
+
+<style>
+  :root{--accent:#0b7285}
+  body{font-family:Inter,Arial,sans-serif;margin:0;background:#f4f6f8;color:#122}
+  header{background:var(--accent);color:#fff;padding:14px;text-align:center}
+  .container{padding:12px;max-width:900px;margin:0 auto}
+  .row{display:flex;gap:12px;flex-wrap:wrap}
+  .card{background:#fff;border-radius:10px;padding:12px;margin-bottom:12px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+  input,select,textarea{width:100%;padding:8px;border:1px solid #d8e2e6;border-radius:8px;font-size:14px}
+  .photo-box{height:160px;border-radius:8px;border:2px dashed rgba(11,114,133,0.12);display:flex;align-items:center;justify-content:center;overflow:hidden;background:#fff}
+  .photo-box img{width:100%;height:100%;object-fit:cover}
+  .btn{padding:10px 14px;border-radius:8px;border:none;cursor:pointer;font-weight:700}
+  .btn.primary{background:var(--accent);color:#fff}
+  .btn.ghost{background:#fff;border:1px solid #d8e2e6}
+  .small{font-size:13px;color:#667;margin-top:8px}
+  footer{padding:10px;text-align:center;color:#666}
+  /* modal camera */
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,0.7);display:none;align-items:center;justify-content:center;z-index:9999}
+  .camCard{width:100%;max-width:420px;height:80vh;background:#000;border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+  video{flex:1;object-fit:cover;width:100%}
+  .overlayTop{position:absolute;top:12px;left:50%;transform:translateX(-50%);background:rgba(255,255,255,0.9);padding:8px 12px;border-radius:999px;font-weight:700;color:var(--accent)}
+  .geoBox{position:absolute;top:60px;left:50%;transform:translateX(-50%);background:rgba(255,255,255,0.9);padding:6px 10px;border-radius:8px;font-size:13px}
+  .shutterBar{display:flex;align-items:center;justify-content:center;padding:12px;background:linear-gradient(180deg,transparent,rgba(0,0,0,0.3))};
+  .shutter{width:72px;height:72px;border-radius:50%;background:rgba(255,255,255,0.95);display:flex;align-items:center;justify-content:center;font-weight:800}
+  .closeBtn{position:absolute;top:10px;right:10px;background:rgba(255,255,255,0.95);padding:6px 8px;border-radius:8px}
+</style>
+</head>
+<body>
+<header><strong>📍 Site Audit App</strong></header>
+
+<div class="container">
+  <div class="card">
+    <label>Site name</label>
+    <input id="siteName" placeholder="Enter site name (used for file name)">
+  </div>
+
+  <div id="bandsContainer"></div>
+
+  <div style="display:flex;gap:8px">
+    <button id="addBandBtn" class="btn primary">+ Add Band</button>
+    <button id="exportBtn" class="btn ghost">Download Excel</button>
+    <button id="clearBtn" class="btn ghost">Clear All</button>
+  </div>
+
+  <div class="small">Notes: Allow Camera, Location and Motion permissions. Page must be served over HTTPS or localhost for full camera/compass functionality.</div>
+</div>
+
+<!-- Camera modal -->
+<div id="cameraModal" class="modal" role="dialog" aria-hidden="true">
+  <div class="camCard">
+    <button id="closeCam" class="closeBtn">Close</button>
+    <div style="position:relative;flex:1">
+      <video id="cameraVideo" autoplay playsinline></video>
+      <div id="compassReadout" class="overlayTop">--°</div>
+      <div id="geoReadout" class="geoBox">Lat: -- , Lon: --</div>
+    </div>
+    <div class="shutterBar">
+      <div id="shutterBtn" class="shutter">●</div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------- Data model ---------- */
+const bands = []; // array of band objects
+
+/* band structure:
+{
+  id: n,
+  name: '3500',
+  azimuth: { photo: dataUrl, deg, lat, lon },
+  sec1: { photo, height, lat, lon },
+  sec2: {...},
+  sec3: {...}
+}
+*/
+
+/* ---------- DOM helpers ---------- */
+const bandsContainer = document.getElementById('bandsContainer');
+const addBandBtn = document.getElementById('addBandBtn');
+const exportBtn = document.getElementById('exportBtn');
+const clearBtn = document.getElementById('clearBtn');
+const siteNameEl = document.getElementById('siteName');
+
+/* camera modal elements */
+const cameraModal = document.getElementById('cameraModal');
+const cameraVideo = document.getElementById('cameraVideo');
+const shutterBtn = document.getElementById('shutterBtn');
+const closeCam = document.getElementById('closeCam');
+const compassReadout = document.getElementById('compassReadout');
+const geoReadout = document.getElementById('geoReadout');
+
+let mediaStream = null;
+let currentCapture = null; // {bandIndex, field: 'azimuth'|'sec1'..}
+
+/* ---------- UI building ---------- */
+function addBand() {
+  const id = bands.length + 1;
+  const band = {
+    id,
+    name: '',
+    azimuth: {},
+    sec1: {},
+    sec2: {},
+    sec3: {}
+  };
+  bands.push(band);
+  renderBands();
+}
+
+function renderBands() {
+  bandsContainer.innerHTML = '';
+  bands.forEach((b, idx) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.index = idx;
+    card.innerHTML = `
+      <label style="font-weight:700">Band ${b.id} — name/ARFCN</label>
+      <input class="bandName" value="${escapeHtml(b.name)}" placeholder="e.g. 3500">
+      <hr style="margin:10px 0">
+      <div style="font-weight:700">Azimuth</div>
+      <div style="display:flex;gap:10px;margin-top:8px">
+        <div style="flex:1">
+          <div class="photo-box azPreview" id="azPreview-${idx}">${b.azimuth.photo ? `<img src="${b.azimuth.photo}">` : 'No photo'}</div>
+        </div>
+        <div style="width:140px;display:flex;flex-direction:column;gap:8px">
+          <input class="azDeg" placeholder="deg" value="${b.azimuth.deg || ''}">
+          <div style="font-size:13px;color:#556">${b.azimuth.lat ? `Lat: ${b.azimuth.lat}` : 'Lat: --'}</div>
+          <div style="font-size:13px;color:#556">${b.azimuth.lon ? `Lon: ${b.azimuth.lon}` : 'Lon: --'}</div>
+          <button class="btn primary captureAz">Capture Azimuth Photo</button>
+        </div>
+      </div>
+
+      <div style="height:10px"></div>
+      <div style="font-weight:700">Height (Sector photos)</div>
+      <div style="display:flex;gap:10px;margin-top:8px">
+        ${[1,2,3].map(s => `
+          <div style="flex:1">
+            <div class="photo-box secPreview" id="sec${s}Preview-${idx}">${b['sec'+s].photo ? `<img src="${b['sec'+s].photo}">` : 'No photo'}</div>
+            <input class="sec${s}h" placeholder="Height (m)" value="${b['sec'+s].height || ''}" style="margin-top:6px">
+            <div style="font-size:12px;color:#556;margin-top:4px">${b['sec'+s].lat ? `Lat: ${b['sec'+s].lat}` : 'Lat: --'}</div>
+            <div style="font-size:12px;color:#556">${b['sec'+s].lon ? `Lon: ${b['sec'+s].lon}` : 'Lon: --'}</div>
+            <button class="btn ghost captureSec" data-field="sec${s}">Capture Sec ${s}</button>
+          </div>
+        `).join('')}
+      </div>
+
+      <div style="margin-top:10px;text-align:right">
+        <button class="btn ghost removeBand">Remove Band</button>
+      </div>
+    `;
+    bandsContainer.appendChild(card);
+
+    // wire up events
+    card.querySelector('.bandName').addEventListener('input', e => { b.name = e.target.value; });
+    card.querySelector('.captureAz').addEventListener('click', () => openCameraFor(idx, 'azimuth'));
+    card.querySelectorAll('.captureSec').forEach(btn => {
+      btn.addEventListener('click', () => openCameraFor(idx, btn.dataset.field));
+    });
+    card.querySelectorAll('.sec1h, .sec2h, .sec3h'); // not used directly here
+    card.querySelector('.removeBand').addEventListener('click', () => {
+      if (confirm('Remove this band?')) { bands.splice(idx,1); renderBands(); }
+    });
+
+    // fill height inputs listeners
+    [1,2,3].forEach(s => {
+      const inp = card.querySelector(`.sec${s}h`);
+      inp.addEventListener('input', (ev) => { b['sec'+s].height = ev.target.value; });
+      // also azDeg input
+      const azdeg = card.querySelector('.azDeg');
+      azdeg.addEventListener('input', ev => { b.azimuth.deg = ev.target.value; });
+    });
+  });
+}
+
+/* ---------- camera, compass, gps ---------- */
+async function openCameraFor(bandIndex, field) {
+  currentCapture = { bandIndex, field };
+  // user gesture required: request permissions and start camera
+  try {
+    // request device orientation permission on iOS
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { await DeviceOrientationEvent.requestPermission(); } catch(e) { /* ignore */ }
+    }
+    // Request geolocation permission by calling getCurrentPosition
+    await requestGeolocation();
+
+    // start camera
+    await startCameraStream();
+
+    // open modal
+    cameraModal.style.display = 'flex';
+  } catch (err) {
+    alert('Permission or camera error: ' + (err && err.message ? err.message : err));
+  }
+}
+
+function startCameraStream() {
+  return new Promise(async (resolve, reject) => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        reject(new Error('getUserMedia is not supported on this browser.'));
+        return;
+      }
+      mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+      cameraVideo.srcObject = mediaStream;
+      await cameraVideo.play();
+      resolve();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function stopCameraStream() {
+  if (mediaStream) {
+    mediaStream.getTracks().forEach(t => t.stop());
+    mediaStream = null;
+    cameraVideo.srcObject = null;
+  }
+}
+
+/* live compass reading */
+let lastHeading = null;
+function enableCompass() {
+  function onOrientation(ev) {
+    // alpha is rotation around z-axis (0-360)
+    let alpha = ev.alpha;
+    if (alpha === null || alpha === undefined) return;
+    // convert to compass heading
+    const heading = Math.round((360 - alpha) % 360);
+    lastHeading = heading;
+    compassReadout.textContent = heading + '°';
+  }
+  // try absolute event first
+  window.addEventListener('deviceorientationabsolute', onOrientation, true);
+  window.addEventListener('deviceorientation', onOrientation, true);
+}
+
+/* GPS read */
+function requestGeolocation() {
+  return new Promise((res) => {
+    if (!navigator.geolocation) { res({lat:null,lon:null}); return; }
+    navigator.geolocation.getCurrentPosition(pos => {
+      const lat = pos.coords.latitude.toFixed(6), lon = pos.coords.longitude.toFixed(6);
+      geoReadout.textContent = `Lat: ${lat} , Lon: ${lon}`;
+      res({lat, lon});
+    }, err => { res({lat:null, lon:null}); }, { enableHighAccuracy: true, timeout: 7000, maximumAge: 30000 });
+  });
+}
+
+/* take snapshot on shutter */
+shutterBtn.addEventListener('click', async () => {
+  try {
+    // draw current video frame to canvas
+    const video = cameraVideo;
+    const w = video.videoWidth || 1280, h = video.videoHeight || 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, w, h);
+
+    // overlay text: heading and latest geo
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(8, h - 96, 360, 84);
+    ctx.fillStyle = '#fff';
+    ctx.font = '20px Arial';
+    const headingText = (lastHeading !== null ? `${lastHeading}°` : '--°');
+    ctx.fillText(`Azimuth: ${headingText}`, 16, h - 56);
+    const geoText = geoReadout.textContent || '';
+    ctx.font = '16px Arial';
+    ctx.fillText(geoText, 16, h - 28);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+    // get fresh geo and heading snapshot too
+    let coords = { lat:null, lon:null };
+    await new Promise((ok) => {
+      if (!navigator.geolocation) return ok();
+      navigator.geolocation.getCurrentPosition(p => { coords.lat = p.coords.latitude.toFixed(6); coords.lon = p.coords.longitude.toFixed(6); ok(); }, () => ok(), { enableHighAccuracy: true, timeout:5000 });
+    });
+
+    const heading = lastHeading;
+
+    // store into model
+    const { bandIndex, field } = currentCapture;
+    const b = bands[bandIndex];
+
+    if (field === 'azimuth') {
+      b.azimuth.photo = dataUrl;
+      b.azimuth.deg = heading;
+      b.azimuth.lat = coords.lat;
+      b.azimuth.lon = coords.lon;
+    } else {
+      // field is sec1/2/3
+      b[field].photo = dataUrl;
+      b[field].lat = coords.lat;
+      b[field].lon = coords.lon;
+    }
+
+    // close modal and stop camera
+    cameraModal.style.display = 'none';
+    stopCameraStream();
+    renderBands();
+  } catch (err) {
+    console.error(err);
+    alert('Capture failed: ' + err);
+  }
+});
+
+closeCam.addEventListener('click', () => { cameraModal.style.display = 'none'; stopCameraStream(); });
+
+/* initialize compass listener when modal displayed */
+cameraModal.addEventListener('transitionstart', enableCompass);
+
+/* ---------- Excel export (ExcelJS) ---------- */
+async function exportExcel() {
+  if (bands.length === 0) { alert('No bands added'); return; }
+  if (typeof ExcelJS === 'undefined') { alert('ExcelJS not loaded'); return; }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Site Audit App';
+  workbook.created = new Date();
+
+  const siteName = (document.getElementById('siteName').value || 'site').replace(/\s+/g,'_');
+
+  for (let i = 0; i < bands.length; i++) {
+    const b = bands[i];
+    const wsName = `${siteName}_band${i+1}`.substring(0,31);
+    const ws = workbook.addWorksheet(wsName);
+
+    ws.columns = [
+      { header:'Site', key:'site', width:18 },
+      { header:'Band', key:'band', width:12 },
+      { header:'Azimuth (deg)', key:'azdeg', width:12 },
+      { header:'Az.Lat', key:'azlat', width:14 },
+      { header:'Az.Lon', key:'azlon', width:14 },
+      { header:'Az.Photo', key:'azphoto', width:30 },
+
+      { header:'Sec1 Height', key:'s1h', width:12 },
+      { header:'Sec1.Lat', key:'s1lat', width:12 },
+      { header:'Sec1.Lon', key:'s1lon', width:12 },
+      { header:'Sec1.Photo', key:'s1photo', width:30 },
+
+      { header:'Sec2 Height', key:'s2h', width:12 },
+      { header:'Sec2.Lat', key:'s2lat', width:12 },
+      { header:'Sec2.Lon', key:'s2lon', width:12 },
+      { header:'Sec2.Photo', key:'s2photo', width:30 },
+
+      { header:'Sec3 Height', key:'s3h', width:12 },
+      { header:'Sec3.Lat', key:'s3lat', width:12 },
+      { header:'Sec3.Lon', key:'s3lon', width:12 },
+      { header:'Sec3.Photo', key:'s3photo', width:30 }
+    ];
+
+    ws.addRow({
+      site: siteName,
+      band: b.name || `band${i+1}`,
+      azdeg: b.azimuth.deg || '',
+      azlat: b.azimuth.lat || '',
+      azlon: b.azimuth.lon || '',
+      s1h: b.sec1.height || '',
+      s1lat: b.sec1.lat || '',
+      s1lon: b.sec1.lon || '',
+      s2h: b.sec2.height || '',
+      s2lat: b.sec2.lat || '',
+      s2lon: b.sec2.lon || '',
+      s3h: b.sec3.height || '',
+      s3lat: b.sec3.lat || '',
+      s3lon: b.sec3.lon || ''
+    });
+
+    // helper to add image to sheet
+    function addImage(dataUrl, colIndex) {
+      if (!dataUrl) return;
+      const base64 = dataUrl.split(',')[1];
+      // choose extension based on mime
+      const mime = dataUrl.match(/^data:(image\/\w+);base64,/);
+      const ext = mime && mime[1].includes('png') ? 'png' : 'jpeg';
+      const imageId = workbook.addImage({ base64, extension: ext });
+      ws.addImage(imageId, { tl: { col: colIndex, row: 1 }, ext: { width: 160, height: 120 } });
+    }
+
+    addImage(b.azimuth.photo, 5);
+    addImage(b.sec1.photo, 9);
+    addImage(b.sec2.photo, 13);
+    addImage(b.sec3.photo, 17);
+
+    ws.getRow(2).height = 90;
+  }
+
+  try {
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const filename = `${siteName}_audit_${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = filename; a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    console.error(err);
+    alert('Export failed: ' + err);
+  }
+}
+
+/* wire global buttons */
+addBandBtn.addEventListener('click', addBand);
+exportBtn.addEventListener('click', exportExcel);
+clearBtn.addEventListener('click', () => { if(confirm('Clear all data?')) { bands.length = 0; renderBands(); } });
+
+/* helper escape */
+function escapeHtml(s){ if(!s) return ''; return String(s).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":\"&#39;\" })[c]); }
+
+/* initial */
+addBand();
+enableCompass(); // start listening (if allowed)
+</script>
+</body>
+</html>
